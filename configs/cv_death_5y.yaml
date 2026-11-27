@@ -1,0 +1,48 @@
+name: cv_death_5y
+data_path: data/processed/cohort_nhanes.parquet
+target: cvd_death_5y
+seed: 42
+params:
+  raw_dir: data/raw/nhanes
+  results_dir: results/cv_death_5y
+  # NHANES continuous cycles with >= 5 years of linked mortality follow-up (to 2019-12-31)
+  cycles:
+    "2005": D
+    "2007": E
+    "2009": F
+    "2011": G
+    "2013": H
+  components: [DEMO, BMX, BPX, GHB, TCHOL, HDL, BIOPRO, SMQ, DIQ, MCQ, BPQ]
+  data_url: "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/{year}/DataFiles/{component}_{suffix}.xpt"
+  mortality_url: "https://ftp.cdc.gov/pub/Health_Statistics/NCHS/datalinkage/linked_mortality/NHANES_{year}_{end}_MORT_2019_PUBLIC.dat"
+  cohort:
+    min_age: 40
+    max_age: 79
+    horizon_months: 60
+    cvd_causes: [1, 5]          # UCOD_LEADING: 001 diseases of heart, 005 cerebrovascular
+    exclude_prior_cvd: true     # primary prevention (no CHD, MI, stroke or heart failure)
+  max_depth: 3
+  n_estimators: 300
+  learning_rate: 0.05
+  calibration: sigmoid
+  conformal_alpha: 0.1
+  n_bootstrap: 1000
+dashboard:
+  dataset: NHANES
+  title: "Cardiovascular death in primary prevention"
+  description: >-
+    NHANES 2005–2014 (real, public US survey): adults aged 40–79 without prior coronary heart
+    disease, heart attack, stroke or heart failure, followed through linked death records to 2019.
+    Outcome = death from heart or cerebrovascular disease within 5 years of the exam. Survey weights
+    are not applied (individual risk prediction, not national estimates).
+  outcome_labels: ["No CVD death", "CVD death within 5 years"]
+  outcome_short: "CVD death"
+  days_col: days_to_event
+  horizon_days: 1826
+  age_label: "Age at exam"
+  continuous: [age, poverty_income_ratio, bmi, waist_cm, sbp, dbp, hba1c, total_chol, hdl, creatinine]
+  binary: [current_smoker, diabetes, hypertension_dx, bp_medication, cholesterol_medication]
+  results_note: >-
+    Real population data with linked mortality: the model learns genuine clinical signal (age,
+    renal function, socioeconomic position, adiposity, smoking). With ~1% event rate, AUPRC should be
+    read against the prevalence, and conformal sets show where individual predictions remain uncertain.
