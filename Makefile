@@ -1,7 +1,7 @@
-.PHONY: setup macos-libomp test lint format cohort train dashboard
+.PHONY: setup macos-libomp test lint format cohort train causal dashboard
 
 setup:
-	uv venv --python 3.12 .venv && uv pip install -e ".[dev,dashboard,ml]"
+	uv venv --python 3.12 .venv && uv pip install -e ".[dev,dashboard,ml,causal]"
 	@if [ "$$(uname)" = "Darwin" ]; then $(MAKE) macos-libomp; fi
 
 # XGBoost needs OpenMP on macOS: reuse the libomp bundled with scikit-learn (no Homebrew needed)
@@ -23,6 +23,10 @@ cohort:
 
 train:
 	.venv/bin/python -m nhanes_cv_risk.models.train_prediction
+
+# Target trial emulation: lipid-lowering medication and cardiovascular death
+causal:
+	.venv/bin/python -m nhanes_cv_risk.causal.run_tte
 
 dashboard:
 	.venv/bin/streamlit run dashboard/app.py

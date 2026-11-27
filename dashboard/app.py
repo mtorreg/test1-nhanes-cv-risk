@@ -55,6 +55,7 @@ LABELS = {
     "race_white": "Non-Hispanic White",
     "race_black": "Non-Hispanic Black",
     "race_other": "Other race / multiracial",
+    "cycle": "NHANES cycle (year)",
 }
 
 
@@ -498,6 +499,290 @@ def make_model_page(cfg: ExperimentConfig):
     return page
 
 
+ARM_COLORS = {"Taking medication": BLUE, "Not taking": ORANGE}
+PROTOCOL = pd.DataFrame(
+    [
+        (
+            "Eligibility",
+            "Adults 40–79 without CVD",
+            "NHANES 2005–2014 participants whose doctor "
+            "advised cholesterol medication (both arms share the indication)",
+        ),
+        (
+            "Treatment strategies",
+            "Take vs do not take lipid-lowering medication",
+            "Self-reported: now taking prescribed cholesterol medication, or not",
+        ),
+        ("Assignment", "Randomised", "Emulated with propensity-score weighting (IPTW, overlap)"),
+        ("Time zero", "Randomisation", "NHANES examination"),
+        (
+            "Outcome",
+            "Cardiovascular death",
+            "Heart or cerebrovascular death (linked records); other deaths are competing events",
+        ),
+        ("Follow-up", "10 years", "To 2019-12-31; administrative censoring of later cycles"),
+        ("Causal contrast", "Intention-to-treat", "Point treatment among prevalent users"),
+        (
+            "Analysis",
+            "Risk difference / ratio",
+            "Weighted Aalen–Johansen at 10 years; bootstrap "
+            "CIs; weighted Cox HR; negative control; E-value",
+        ),
+    ],
+    columns=["Component", "Target trial", "Emulation in NHANES"],
+)
+
+
+def _causal_dir(cfg: ExperimentConfig) -> str:
+    return os.environ.get("APP_CAUSAL_DIR", str(REPO / cfg.params["results_dir"]))
+
+
+@st.cache_data
+def load_causal(results_dir: str) -> dict:
+    d = Path(results_dir)
+    return {
+        "summary": json.loads((d / "summary.json").read_text()),
+        "balance": pd.read_parquet(d / "balance.parquet"),
+        "ps": pd.read_parquet(d / "propensity.parquet"),
+        "curves": pd.read_parquet(d / "curves.parquet"),
+    }
+
+
+def make_causal_page(cfg: ExperimentConfig):
+    def page() -> None:
+        st.title("Causal inference · Lipid-lowering medication and cardiovascular death")
+        st.caption(
+            "Target trial emulation on NHANES 2005–2014 with linked mortality. Observational "
+            "estimates: they are only as good as the assumptions listed below."
+        )
+        try:
+            r = load_causal(_causal_dir(cfg))
+        except FileNotFoundError:
+            st.warning("No results yet. Run `make causal` first.")
+            return
+        s = r["summary"]
+        iptw = s["estimates"]["iptw"]
+        years = s["horizon_months"] // 12
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Eligible (advised treatment)", f"{s['n_eligible']:,}")
+        k2.metric("Taking / not taking", f"{s['n_treated']:,} / {s['n_untreated']:,}")
+        deaths = s["cvd_deaths_by_horizon"]
+        k3.metric(f"CVD deaths by {years} years", f"{deaths['treated'] + deaths['untreated']}")
+        lo, hi = iptw["risk_ratio_ci95"]
+        k4.metric(
+            f"Risk ratio at {years} years (IPTW)",
+            f"{iptw['risk_ratio']:.2f}",
+            help=f"95% bootstrap CI {lo:.2f}–{hi:.2f}",
+        )
+
+        st.subheader("Target trial protocol")
+        st.dataframe(PROTOCOL, hide_index=True, width="stretch")
+        st.caption(
+            "Lipids measured at the exam (total and HDL cholesterol) are **not** adjusted for: "
+            "in treated participants they were measured after treatment started, so they are "
+            "mediators."
+        )
+
+        st.subheader(f"Estimates ({years}-year cardiovascular death)")
+        rows = []
+        labels = {
+            "crude": "Unadjusted",
+            "iptw": "IPTW (stabilised, truncated)",
+            "overlap": "Overlap weights",
+        }
+        for key, name in labels.items():
+            e = s["estimates"][key]
+            rows.append(
+                {
+                    "estimate": name,
+                    "kind": "Risk ratio",
+                    "value": e["risk_ratio"],
+                    "lo": e["risk_ratio_ci95"][0],
+                    "hi": e["risk_ratio_ci95"][1],
+                }
+            )
+        rows.append(
+            {
+                "estimate": "Cox hazard ratio (IPTW)",
+                "kind": "Hazard ratio",
+                "value": s["cox_iptw_hr"],
+                "lo": s["cox_iptw_hr_ci95"][0],
+                "hi": s["cox_iptw_hr_ci95"][1],
+            }
+        )
+        nco = s["negative_control_iptw"]
+        rows.append(
+            {
+                "estimate": "Negative control: accidental death (IPTW)",
+                "kind": "Negative control",
+                "value": nco["risk_ratio"],
+                "lo": nco["risk_ratio_ci95"][0],
+                "hi": nco["risk_ratio_ci95"][1],
+            }
+        )
+        forest = pd.DataFrame(rows)
+        kind_colors = {"Risk ratio": BLUE, "Hazard ratio": BLUE, "Negative control": AQUA}
+        order = forest["estimate"].tolist()
+        x_scale = alt.Scale(type="log", domain=[0.2, 8])
+        base = alt.Chart(forest).encode(y=alt.Y("estimate:N", title=None, sort=order))
+        rules = base.mark_rule(strokeWidth=2).encode(
+            x=alt.X("lo:Q", scale=x_scale, title="Ratio (log scale; < 1 favours treatment)"),
+            x2="hi:Q",
+            color=alt.Color("kind:N", scale=_scale(kind_colors), title=None),
+        )
+        dots = base.mark_point(size=90, filled=True).encode(
+            x=alt.X("value:Q", scale=x_scale),
+            color=alt.Color("kind:N", scale=_scale(kind_colors), title=None),
+            tooltip=[
+                alt.Tooltip("estimate:N", title="Estimate"),
+                alt.Tooltip("value:Q", title="Point", format=".2f"),
+                alt.Tooltip("lo:Q", title="95% CI low", format=".2f"),
+                alt.Tooltip("hi:Q", title="95% CI high", format=".2f"),
+            ],
+        )
+        null = (
+            alt.Chart(pd.DataFrame({"x": [1.0]}))
+            .mark_rule(strokeDash=[4, 4], color=REFERENCE)
+            .encode(x="x:Q")
+        )
+        st.altair_chart((null + rules + dots).properties(height=230), width="stretch")
+        table = pd.DataFrame(
+            [
+                {
+                    "Method": labels[k],
+                    "Risk taking": f"{e['risk_treated']:.1%}",
+                    "Risk not taking": f"{e['risk_untreated']:.1%}",
+                    "Risk difference (95% CI)": f"{e['risk_difference']:+.1%} "
+                    f"({e['risk_difference_ci95'][0]:+.1%} to {e['risk_difference_ci95'][1]:+.1%})",
+                    "Risk ratio (95% CI)": f"{e['risk_ratio']:.2f} "
+                    f"({e['risk_ratio_ci95'][0]:.2f}–{e['risk_ratio_ci95'][1]:.2f})",
+                }
+                for k, e in s["estimates"].items()
+            ]
+        )
+        st.dataframe(table, hide_index=True, width="stretch")
+        ev = s["e_value"]
+        st.caption(
+            f"E-value {ev['point']:.2f} (CI limit {ev['ci']:.2f}): an unmeasured confounder would "
+            f"need a risk ratio of at least {ev['point']:.2f} with both treatment and outcome to "
+            "explain away the point estimate. Bootstrap CIs refit the propensity model in each "
+            "replicate."
+        )
+
+        st.subheader("Cumulative incidence of cardiovascular death")
+        curves = r["curves"].assign(years=lambda d: d["months"] / 12)
+        cif = (
+            alt.Chart(curves)
+            .mark_line(strokeWidth=2, interpolate="step-after")
+            .encode(
+                x=alt.X("years:Q", title="Years since examination"),
+                y=alt.Y("cif:Q", title="Cumulative incidence", axis=alt.Axis(format="%")),
+                color=alt.Color("arm:N", scale=_scale(ARM_COLORS), title=None),
+                tooltip=[
+                    alt.Tooltip("method:N", title="Analysis"),
+                    alt.Tooltip("arm:N", title="Arm"),
+                    alt.Tooltip("years:Q", title="Years", format=".1f"),
+                    alt.Tooltip("cif:Q", title="Cumulative incidence", format=".2%"),
+                ],
+            )
+            .properties(height=260, width=360)
+            .facet(column=alt.Column("method:N", title=None, sort=["Unadjusted", "IPTW"]))
+        )
+        st.altair_chart(cif)
+        st.caption(
+            "Weighted Aalen–Johansen estimator; non-cardiovascular deaths are competing events."
+        )
+
+        left, right = st.columns(2)
+        with left:
+            st.subheader("Propensity score overlap")
+            ps = r["ps"].assign(
+                arm=lambda d: d["treated"].map({1: "Taking medication", 0: "Not taking"})
+            )
+            hist = (
+                alt.Chart(ps)
+                .transform_bin("bin", "ps", bin=alt.Bin(maxbins=30))
+                .transform_aggregate(n="count()", groupby=["arm", "bin"])
+                .transform_joinaggregate(total="sum(n)", groupby=["arm"])
+                .transform_calculate(share="datum.n / datum.total")
+                .mark_line(strokeWidth=2, interpolate="step")
+                .encode(
+                    x=alt.X("bin:Q", title="Propensity score (probability of taking medication)"),
+                    y=alt.Y("share:Q", title="Share of arm", axis=alt.Axis(format="%")),
+                    color=alt.Color("arm:N", scale=_scale(ARM_COLORS), title=None),
+                    tooltip=[
+                        alt.Tooltip("arm:N"),
+                        alt.Tooltip("bin:Q", format=".2f"),
+                        alt.Tooltip("share:Q", format=".1%"),
+                    ],
+                )
+                .properties(height=300)
+            )
+            st.altair_chart(hist, width="stretch")
+            w = s["weights"]
+            st.caption(
+                f"Max stabilised IPTW weight {w['iptw_max']:.1f} (truncated at the 99th "
+                f"percentile). Effective sample size: {w['iptw_ess_treated']:.0f} taking, "
+                f"{w['iptw_ess_untreated']:.0f} not taking."
+            )
+        with right:
+            st.subheader("Covariate balance (love plot)")
+            bal = r["balance"][~r["balance"]["covariate"].str.endswith("_missing")]
+            bal = bal.melt(id_vars="covariate", var_name="weighting", value_name="smd")
+            bal["abs_smd"] = bal["smd"].abs()
+            bal["weighting"] = bal["weighting"].map(
+                {"unweighted": "Unweighted", "iptw": "IPTW", "overlap": "Overlap weights"}
+            )
+            bal["name"] = bal["covariate"].map(label)
+            w_colors = {"Unweighted": ORANGE, "IPTW": BLUE, "Overlap weights": AQUA}
+            love = (
+                alt.Chart(bal)
+                .mark_point(size=70, filled=True)
+                .encode(
+                    y=alt.Y(
+                        "name:N",
+                        title=None,
+                        sort=alt.EncodingSortField("abs_smd", op="max", order="descending"),
+                    ),
+                    x=alt.X("abs_smd:Q", title="|Standardised mean difference|"),
+                    color=alt.Color("weighting:N", scale=_scale(w_colors), title=None),
+                    tooltip=[
+                        alt.Tooltip("name:N", title="Covariate"),
+                        alt.Tooltip("weighting:N"),
+                        alt.Tooltip("smd:Q", title="SMD", format=".3f"),
+                    ],
+                )
+            )
+            threshold = (
+                alt.Chart(pd.DataFrame({"x": [0.1]}))
+                .mark_rule(strokeDash=[4, 4], color=REFERENCE)
+                .encode(x="x:Q")
+            )
+            st.altair_chart((threshold + love).properties(height=420), width="stretch")
+            st.caption("Dashed line: |SMD| = 0.1, the usual balance threshold.")
+
+        st.subheader("Assumptions and limitations")
+        st.markdown(
+            "- **Prevalent users:** NHANES does not record when treatment started, so survivors "
+            "of early treatment are over-represented (favours treatment).\n"
+            "- **Healthy-adherer bias:** people who follow advice may be healthier in unmeasured "
+            "ways. The negative control (accidental death) was meant to detect this, but with "
+            "very few events it is **uninformative**.\n"
+            "- **No unmeasured confounding** is assumed given the covariates listed; the E-value "
+            "quantifies how strong a violation would have to be.\n"
+            "- **Self-reported treatment** at a single time point; no information on adherence or "
+            "switching during follow-up.\n"
+            "- **Precision:** about 120 events; confidence intervals include no effect. The "
+            "direction and size agree with randomised trials of statins, but this analysis alone "
+            "is not conclusive.\n"
+            "- Survey weights are not applied: estimates refer to the analysed sample, not the US "
+            "population."
+        )
+
+    return page
+
+
 def coming_soon(title: str, what: str):
     def page() -> None:
         st.title(title)
@@ -507,6 +792,7 @@ def coming_soon(title: str, what: str):
 
 
 CONFIGS = {key: load_config(path) for key, path in DATASETS.items()}
+CAUSAL_CFG = load_config(REPO / "configs" / "causal_lipid_lowering.yaml")
 
 st.set_page_config(page_title="nhanes-cv-risk", layout="wide")
 nav = st.navigation(
@@ -524,15 +810,14 @@ nav = st.navigation(
                 url_path="model",
             ),
         ],
-        "Coming soon": [
+        "Causal inference": [
             st.Page(
-                coming_soon(
-                    "Causal inference",
-                    "target trial emulation of lipid-lowering treatment and cardiovascular death.",
-                ),
-                title="Causal inference",
+                make_causal_page(CAUSAL_CFG),
+                title="Lipid-lowering treatment",
                 url_path="causal",
             ),
+        ],
+        "Coming soon": [
             st.Page(
                 coming_soon(
                     "Fairness of uncertainty",

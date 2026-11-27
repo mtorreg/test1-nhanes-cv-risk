@@ -40,12 +40,39 @@ Most important predictors (mean |SHAP|): age, income-to-poverty ratio, creatinin
 circumference and current smoking. Calibration note: XGBoost probabilities were already well
 calibrated (ECE 0.004); Platt scaling did not improve them (ECE 0.010).
 
+## Causal inference: lipid-lowering medication and cardiovascular death
+
+**Target trial emulation.** Eligible: participants of the prediction cohort whose doctor advised
+cholesterol medication (so both arms share the indication). Strategies: taking vs not taking it.
+Time zero: the exam. Outcome: cardiovascular death within 10 years (other deaths are competing
+events; later cycles administratively censored at 2019). Exam lipids are **not** adjusted for, because
+in treated participants they were measured after treatment started (mediators).
+
+**Methods.** Propensity score (logistic regression, median imputation with missingness indicators);
+stabilised IPTW truncated at the 99th percentile and overlap weights; covariate balance (SMD);
+weighted Aalen–Johansen cumulative incidence; risk difference and ratio at 10 years with bootstrap
+CIs refitting the propensity model in each replicate; IPTW-weighted Cox HR with robust SEs;
+negative control outcome (accidental death); E-value.
+
+| 3,722 eligible · 2,957 taking / 765 not · 116 CVD deaths by 10 years | Risk ratio (95% CI) |
+|---|---|
+| Unadjusted | 1.13 (0.77–2.02) |
+| **IPTW** | **0.72 (0.43–1.46)** |
+| Overlap weights | 0.72 (0.46–1.25) |
+| Cox HR, IPTW | 0.74 (0.44–1.26) |
+
+Weighting reverses the confounding by indication of the unadjusted comparison (max |SMD| 0.66 →
+0.08 with IPTW, 0.002 with overlap weights). The point estimate (~28% lower risk) agrees with
+randomised trials of statins, but with ~120 events the interval includes no effect (E-value 2.13).
+Limitations: prevalent users, possible healthy-adherer bias (the negative control has too few events
+to detect it), self-reported treatment at a single time point.
+
 ## Roadmap
 
 | Step | Status |
 |---|---|
 | Risk prediction with calibration, conformal sets and SHAP | ✅ |
-| Causal inference: target trial emulation of lipid-lowering treatment and cardiovascular death | ⏳ |
+| Causal inference: target trial emulation of lipid-lowering treatment and cardiovascular death | ✅ |
 | Fairness of uncertainty: conformal coverage by sex, race/ethnicity and socioeconomic position | ⏳ |
 
 ## Quickstart
@@ -56,6 +83,7 @@ Requires Python ≥ 3.11 managed with [uv](https://docs.astral.sh/uv/).
 make setup       # Python 3.12 venv + dependencies (+ OpenMP link on macOS)
 make cohort      # download NHANES + linked mortality (~115 MB) and build the cohort
 make train       # model, calibration, conformal sets, SHAP -> results/
+make causal      # target trial emulation -> results/causal_lipid_lowering/
 make dashboard   # Streamlit results dashboard
 make test
 ```

@@ -21,6 +21,8 @@ params:
     horizon_months: 60
     cvd_causes: [1, 5]          # UCOD_LEADING: 001 diseases of heart, 005 cerebrovascular
     exclude_prior_cvd: true     # primary prevention (no CHD, MI, stroke or heart failure)
+  # Columns kept in the cohort for other analyses but not used as predictors
+  exclude_features: [months_followup, ucod, any_death, accident_death_5y, cholesterol_med_advised]
   max_depth: 3
   n_estimators: 300
   learning_rate: 0.05

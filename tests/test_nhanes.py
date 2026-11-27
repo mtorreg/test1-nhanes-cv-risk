@@ -32,6 +32,7 @@ def _raw(**overrides) -> pd.DataFrame:
         "BPQ020": 1.0,
         "BPQ050A": 1.0,
         "BPQ080": 1.0,
+        "BPQ090D": 1.0,
         "BPQ100D": np.nan,
         "MCQ160B": 2.0,
         "MCQ160C": 2.0,
@@ -76,3 +77,14 @@ def test_outcome_is_cardiovascular_death_within_horizon(mortstat, ucod, months, 
     raw = _raw(MORTSTAT=mortstat, UCOD_LEADING=ucod, PERMTH_EXM=months)
 
     assert derive_features(raw, COHORT).loc[0, "cvd_death_5y"] == expected
+
+
+def test_cholesterol_advice_and_negative_control() -> None:
+    advised = derive_features(_raw(BPQ090D=1.0), COHORT).loc[0, "cholesterol_med_advised"]
+    never_told = derive_features(_raw(BPQ080=2.0), COHORT).loc[0, "cholesterol_med_advised"]
+    accident = derive_features(_raw(MORTSTAT=1.0, UCOD_LEADING=4.0, PERMTH_EXM=20.0), COHORT)
+
+    assert advised == 1.0
+    assert never_told == 0.0  # never told high cholesterol, so never advised
+    assert accident.loc[0, "accident_death_5y"] == 1
+    assert accident.loc[0, "cvd_death_5y"] == 0

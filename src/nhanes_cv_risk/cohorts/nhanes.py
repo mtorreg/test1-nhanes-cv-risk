@@ -99,6 +99,8 @@ def derive_features(raw: pd.DataFrame, cohort: dict[str, Any]) -> pd.DataFrame:
             "hypertension_dx": _yes(raw["BPQ020"]),
             "bp_medication": _yes(raw["BPQ050A"]).fillna(0).where(raw["BPQ020"].notna()),
             "cholesterol_medication": _yes(raw["BPQ100D"]).fillna(0).where(raw["BPQ080"].notna()),
+            # Doctor advised cholesterol medication (asked only if told high cholesterol)
+            "cholesterol_med_advised": np.where(raw["BPQ080"] == 2, 0.0, _yes(raw["BPQ090D"])),
             "prior_cvd": prior_cvd,
             "eligible": raw["ELIGSTAT"] == 1,
             "mortstat": raw["MORTSTAT"],
@@ -113,6 +115,10 @@ def derive_features(raw: pd.DataFrame, cohort: dict[str, Any]) -> pd.DataFrame:
     cvd_death = (df["mortstat"] == 1) & df["ucod"].isin(cohort["cvd_causes"])
     df["cvd_death_5y"] = (cvd_death & (df["months_followup"] <= horizon)).astype(int)
     df["days_to_event"] = np.where(cvd_death, df["months_followup"] * 30.44, np.nan)
+    # Negative control outcome for causal analyses: accidental death (UCOD_LEADING 004)
+    accident = (df["mortstat"] == 1) & (df["ucod"] == 4)
+    df["accident_death_5y"] = (accident & (df["months_followup"] <= horizon)).astype(int)
+    df["any_death"] = (df["mortstat"] == 1).astype(int)
     return df
 
 
@@ -127,7 +133,7 @@ def build_cohort(raw_dir: str | Path, params: dict[str, Any]) -> pd.DataFrame:
     if cohort.get("exclude_prior_cvd", True):
         keep &= df["prior_cvd"].fillna(0) == 0
     df = df[keep & df["months_followup"].notna()]
-    return df.drop(columns=["eligible", "mortstat", "ucod", "prior_cvd", "months_followup"])
+    return df.drop(columns=["eligible", "mortstat", "prior_cvd"])
 
 
 def main(config_path: str = "configs/cv_death_5y.yaml") -> Path:

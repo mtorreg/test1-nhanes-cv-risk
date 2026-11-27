@@ -1,0 +1,36 @@
+name: causal_lipid_lowering
+data_path: data/processed/cohort_nhanes.parquet
+target: cvd_death
+seed: 42
+params:
+  results_dir: results/causal_lipid_lowering
+  # Target trial emulation (see modules/README in the repo for the full protocol)
+  eligibility: cholesterol_med_advised    # doctor advised cholesterol medication
+  treatment: cholesterol_medication       # now taking prescribed cholesterol medication
+  horizon_months: 120
+  cvd_causes: [1, 5]                      # heart disease, cerebrovascular disease
+  negative_control_cause: 4               # accidents: should not be affected by treatment
+  confounders:
+    - age
+    - sex_male
+    - race_mexican_american
+    - race_other_hispanic
+    - race_black
+    - race_other
+    - poverty_income_ratio
+    - bmi
+    - waist_cm
+    - sbp
+    - dbp
+    - hba1c
+    - creatinine
+    - current_smoker
+    - diabetes
+    - hypertension_dx
+    - bp_medication
+    - cycle
+  # Measured at the exam, i.e. after treatment started in treated participants: mediators,
+  # deliberately NOT adjusted for.
+  not_adjusted: [total_chol, hdl]
+  truncate_percentile: 99
+  n_bootstrap: 500

@@ -30,8 +30,12 @@ from nhanes_cv_risk.models.conformal import (
 NON_FEATURES = {"patient_id", "index_date", "cycle", "sex"}
 
 
-def feature_matrix(df: pd.DataFrame, target: str) -> pd.DataFrame:
-    drop = [c for c in df.columns if c in NON_FEATURES or c == target or c.startswith("days_")]
+def feature_matrix(df: pd.DataFrame, target: str, exclude: tuple[str, ...] = ()) -> pd.DataFrame:
+    drop = [
+        c
+        for c in df.columns
+        if c in NON_FEATURES or c in exclude or c == target or c.startswith("days_")
+    ]
     x = df.drop(columns=drop)
     x.insert(1, "sex_male", (df["sex"] == "M").astype(int))
     return x.astype(float)
@@ -61,7 +65,8 @@ def bootstrap_auc(y: np.ndarray, p: np.ndarray, n_boot: int, seed: int) -> tuple
 def train(cfg: ExperimentConfig, out_dir: Path) -> dict:
     p = cfg.params
     df = pd.read_parquet(cfg.data_path)
-    x, y = feature_matrix(df, cfg.target), df[cfg.target].to_numpy()
+    exclude = tuple(p.get("exclude_features", ()))
+    x, y = feature_matrix(df, cfg.target, exclude), df[cfg.target].to_numpy()
 
     idx = np.arange(len(df))
     i_train, i_rest = train_test_split(idx, test_size=0.4, stratify=y, random_state=cfg.seed)
